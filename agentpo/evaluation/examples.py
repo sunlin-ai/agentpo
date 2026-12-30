@@ -1,8 +1,34 @@
+"""
+examples.py —— few-shot 示例库:为各数学基准/答题风格内置一组硬编码的"示范题 + 示范解答"。
+
+术语:few-shot(少样本提示)指提问前先给模型看几个做过的例题,引导它模仿同样的解题
+与输出格式;num_shots 即取用几个示例(0 就是 zero-shot,不给例子)。
+
+用法:utils.py 在导入时执行 EXAMPLES = get_examples() 缓存整个字典;
+load_prompt()/construct_prompt() 按 "数据集名[-风格后缀]" 拼出键(如 "math"、"gsm8k-pal"、
+"math-tora"),取该键列表的前 num_shots 条示例拼进最终提示词。
+
+注意:键是按"数据集 + 答题风格"组织的,与具体被评测的模型无关——任何模型的评测都可复用
+同一份示例。各风格含义:
+  - 无后缀键(如 "gsm8k"/"math"/"minerva_math"/"carp_en"):CoT 风格,纯文字一步步推理,
+    最终答案写在 \\boxed{} 里或以 "The answer is ..." 收尾;
+  - "-pal"/"_pal" 键:PAL(Program-Aided Language Model)风格,示范解答是一段包在
+    ```python 围栏里的 solution() 函数,靠外部执行代码得到答案;
+  - "-tora" 键:ToRA/工具集成风格,示范"推理文字 + ```python 代码 + ```output 执行结果"
+    交错的多轮解答,最终答案在 \\boxed{} 中;
+  - "aqua"/"sat_math"/"mmlu_*"/"gaokao" 键:选择题风格,题干带 Answer Choices/选项,
+    示范解答以选项字母收尾(如 "The answer is (A)"/"答案是 C")。
+"""
 import json
 
 
 def get_examples():
+    """构造并返回全部 few-shot 示例字典。
+    键为 "数据集名[-风格后缀]",值为 (题目, 示范解答) 二元组列表;
+    所有示例内容都是下方硬编码的多行字符串常量,请勿改动字符串本身。"""
     examples = {}
+    # GSM8K(小学程度数学应用题)的 CoT 风格示例(8 条):纯文字推理,以 "The answer is X" 收尾;
+    # gsm_hard/svamp/tabmwp/asdiv/mawps 等同类数据集也会映射到这里取示例
     examples["gsm8k"] = [
         (
             "There are 15 trees in the grove. Grove workers will plant trees in the grove today. After they are done, there will be 21 trees. How many trees did the grove workers plant today?",
@@ -37,6 +63,7 @@ def get_examples():
             "Olivia had 23 dollars. 5 bagels for 3 dollars each will be 5 x 3 = 15 dollars. So she has 23 - 15 dollars left. 23 - 15 is 8. The answer is 8.",
         ),
     ]
+    # GSM8K 的 PAL 风格示例(3 条):示范解答是包在 ```python 里的 solution() 函数,由执行器运行取答案
     examples["gsm8k-pal"] = [
         (
             "Olivia has $23. She bought five bagels for $3 each. How much money does she have left?",
@@ -51,6 +78,7 @@ def get_examples():
             '```python\ndef solution():\n    """There were nine computers in the server room. Five more computers were installed each day, from monday to thursday. How many computers are now in the server room?"""\n    computers_initial = 9\n    computers_per_day = 5\n    num_days = 4  # 4 days between monday and thursday\n    computers_added = computers_per_day * num_days\n    computers_total = computers_initial + computers_added\n    result = computers_total\n    return result\n```',
         ),
     ]
+    # GSM8K 的 ToRA(工具集成)风格示例(3 条):代码块 + ```output 执行结果 + 文字总结交错,答案在 \boxed{}
     examples["gsm8k-tora"] = [
         (
             "Olivia has $23. She bought five bagels for $3 each. How much money does she have left?",
@@ -66,6 +94,8 @@ def get_examples():
         ),
     ]
 
+    # MATH(竞赛级数学)的 CoT 风格示例(5 条):"Let's think step by step" 开头,答案在 \boxed{};
+    # math_oai/hungarian_exam/aime24/amc23 等数据集也会映射到这里取示例
     examples["math"] = [
         (
             "Kevin Kangaroo begins hopping on a number line at 0. He wants to get to 1, but he can hop only $\\frac{1}{3}$ of the distance. Each hop tires him out so that he continues to hop $\\frac{1}{3}$ of the remaining distance. How far has he hopped after five hops? Express your answer as a common fraction.",
@@ -89,6 +119,7 @@ def get_examples():
         ),
     ]
 
+    # MATH 的 PAL 风格示例(4 条):用 sympy/numpy 写 solution() 函数求解
     examples["math_pal"] = [
         (
             "Display the final result in LaTeX.\n\n Find the coefficient of $x^3$ when $3(x^2 - x^3+x) +3(x +2x^3- 3x^2 + 3x^5+x^3) -5(1+x-4x^3 - x^2)$ is simplifie.",
@@ -107,6 +138,8 @@ def get_examples():
             "```python\nimport numpy as np\n\ndef solution()\n    a = np.array([-7, 0, 1])\n    b = np.array([4, 2, -1])\n\n    result = a - 3 * b\n\n    result = r'\\begin{{pmatrix}} {} \\\\ {} \\\\ {} \\end{{pmatrix}}'.format(result[0], result[1], result[2])\n    return result\n```",
         ),
     ]
+    # MATH 的 ToRA(工具集成)风格示例(5 条):推理 + ```python 代码 + ```output 执行结果交错;
+    # prompt_type 为 tool-integrated 时,load_prompt 会把风格名映射为 tora 来取这里的示例
     examples["math-tora"] = [
         (
             "Convert the point $(0, -3 \\sqrt{3}, 3)$ in rectangular coordinates to spherical coordinates.  Enter your answer in the form $(\\rho,\\theta,\\phi),$ where $\\rho > 0,$ $0 \\le \\theta < 2 \\pi,$ and $0 \\le \\phi \\le \\pi.$",
@@ -129,6 +162,7 @@ def get_examples():
             "```python\nfrom sympy import Rational, sqrt, simplify\n\ndef ad_divided_by_bc():\n\n    x = Rational(1, 1)  # Side length of equilateral triangles\n\n    ad_squared = 2 * x**2 * (1 + Rational(1, 2))  # Using the law of cosines with cos(2*pi/3) = -1/2\n    ad = sqrt(ad_squared)\n\n    bc = x # BC is the side length of the equilateral triangles\n\n    simplified_ratio = simplify(ad / bc)\n\n    return simplified_ratio\n\nresult = ad_divided_by_bc()\nprint(result)\n```\n```output\nsqrt(3)\n```\nThe value of $AD \\div BC$ is $\\boxed{\\sqrt{3}}$.",
         ),
     ]
+    # CARP(英文数学推理题集)的 CoT 风格示例(8 条):文字推理,以 "The answer is: ..." 收尾
     examples["carp_en"] = [
         (
             "If $3 a ^ { m + 2 } b$ and $\\frac { 1 } { 2 } ab ^ { n - 1 }$ are similar terms, then $m + n$ is equal to.",
@@ -164,6 +198,7 @@ def get_examples():
         ),
     ]
 
+    # Minerva Math(大学 STEM 数学,来自 Minerva 论文)的 CoT 风格示例(4 条):答案在 \boxed{}
     examples["minerva_math"] = [
         (
             "Find the domain of the expression $\\frac{\\sqrt{x-2}}{\\sqrt{5-x}}$.}",
@@ -183,6 +218,7 @@ def get_examples():
         ),
     ]
 
+    # AQuA(带选项的数学应用题)选择题示例(4 条):题干含 Answer Choices,解答以 "The answer is (X)" 收尾
     examples["aqua"] = [
         (
             "John found that the average of 15 numbers is 40. If 10 is added to each number then the mean of the numbers is?\nAnswer Choices: (A) 50 (B) 45 (C) 65 (D) 78 (E) 64",
@@ -201,6 +237,8 @@ def get_examples():
             "There are 9 one-digit numbers from 1 to 9. There are 90 two-digit numbers from 10 to 99. There are 401 three-digit numbers from 100 to 500. 9 + 90(2) + 401(3) = 1392. The answer is (B).",
         ),
     ]
+    # SAT 数学选择题示例(4 条)。注意:utils.load_prompt 会把 sat_math 重映射到 mmlu_stem 键,
+    # 因此拼 few-shot 提示词时实际取的是下面的 mmlu_stem 示例,本键仅作为原始素材保留
     examples["sat_math"] = [
         (
             "If $\frac{x-1}{3}=k$ and $k=3$, what is the value of $x$ ? \nAnswer Choices: (A) 2 (B) 4 (C) 9 (D) 10",
@@ -219,6 +257,7 @@ def get_examples():
             "By solving this equation, we found that x = 3 and y = -8. The answer is B.",
         ),
     ]
+    # MMLU 数学子集(mmlu_mathematics)选择题示例(5 条)
     examples["mmlu_mathematics"] = [
         (
             "Simplify and write the result with a rational denominator: $$\\sqrt{\\sqrt[3]{\\sqrt{\frac{1}{729}}}}$$\nAnswer Choices: (A) \\frac{3\\sqrt{3}}{3} (B) \\frac{1}{3} (C) \\sqrt{3} (D) \\frac{\\sqrt{3}}{3}",
@@ -241,6 +280,7 @@ def get_examples():
             "The least common multiple of 2, 3 and 5 is 30, so during a 7 minute dance, all the three lights will come on at the same time $2*7+1=15$ times. The answer is (B).",
         ),
     ]
+    # MMLU 物理子集(mmlu_physics)选择题示例(5 条)
     examples["mmlu_physics"] = [
         (
             "A microwave oven is connected to an outlet, 120 V, and draws a current of 2 amps. At what rate is energy being used by the microwave oven?\nAnswer Choices: (A) 10 W (B) 30 W (C) 60 W (D) 240 W",
@@ -263,6 +303,7 @@ def get_examples():
             "At the closed end of the pipe, the particles cannot have any net displacement because the pipe closure stops them. So the particle displacement is at a node. This closure also causes the pressure to be maximal, i.e. an antinode. The answer is (B).",
         ),
     ]
+    # MMLU 化学子集(mmlu_chemistry)选择题示例(5 条)
     examples["mmlu_chemistry"] = [
         (
             "Which of the following is considered an acid anhydride?\nAnswer Choices: (A) HCl (B) H2SO3 (C) SO2 (D) Al(NO3)3",
@@ -285,6 +326,7 @@ def get_examples():
             "We would like to compute the buffer capacity of this solution. First we write the equation for the ionization of the weak acid, in this case of acetic acid. $CH_{3}COOH (aq) + H_{2}O \rightarrow H_{3}O^{+} + CH3COO^{-}$. The conjugate base is therefore the acetate ion. The added strong acid, Nitric acid, will react with the conjugate base. Therefore the maximum amount of acid that can be added will be equal to the amount of acetate ion, or 2 moles. The answer is (C).",
         ),
     ]
+    # MMLU 生物子集(mmlu_biology)选择题示例(5 条)
     examples["mmlu_biology"] = [
         (
             "In animal cells, which of the following represents the most likely pathway that a secretory protein takes as it is synthesized in a cell?\nAnswer Choices: (A) Plasma membrane–Golgi apparatus–ribosome–secretory vesicle–rough ER (B) Ribosome–Golgi apparatus–rough ER–secretory vesicle–plasma membrane (C) Plasma membrane–Golgi apparatus–ribosome–secretory vesicle–rough ER (D) Ribosome–rough ER–Golgi apparatus–secretory vesicle–plasma membrane",
@@ -307,6 +349,7 @@ def get_examples():
             "Normal cells move through the cell cycle in a regulated way. At the checkpoint stage, they use information about their own internal state and cues from the environment around them to decide whether to proceed with cell division. Cues like these act by changing the activity of core cell cycle regulators inside the cell. The most common regulators are cyclins and cyclin-dependent kinases. Fibroblast cells do not play any role in cell division. The answer is (D).",
         ),
     ]
+    # MMLU 计算机子集(mmlu_computer)选择题示例(5 条)
     examples["mmlu_computer"] = [
         (
             "Which of the following is an example of the use of a device on the Internet of Things (IoT) ?\nAnswer Choices: (A) A car alerts a driver that it is about to hit an object. (B) A hiker uses a G P S watch to keep track of her position. (C) A refrigerator orders milk from an online delivery service when the milk in the refrigerator is almost gone. (D) A runner uses a watch with optical sensors to monitor his heart rate.",
@@ -330,6 +373,7 @@ def get_examples():
         ),
     ]
     # mammoth
+    # MMLU STEM 混合选择题示例(5 条):sat_math 数据集取 few-shot 示例时会被重映射到这里
     examples["mmlu_stem"] = [
         (
             "Simplify and write the result with a rational denominator: $$\\sqrt{\\sqrt[3]{\\sqrt{\frac{1}{729}}}}$$\nAnswer Choices: (A) \\frac{3\\sqrt{3}}{3} (B) \\frac{1}{3} (C) \\sqrt{3} (D) \\frac{\\sqrt{3}}{3}",
@@ -352,6 +396,8 @@ def get_examples():
             'We know that the slicing operator [::-1] takes all of the elements in the string in reverse order, so we reverse the order of the string "abc", resulting in "cba". The answer is (C).',
         ),
     ]
+    # 中国高考数学选择题示例(5 条,中文):题干为"…( ) 从以下选项中选择:(A)…",解答以"答案是 X"收尾;
+    # gaokao2024_I/gaokao2024_II/gaokao_math_qa/gaokao2024_mix/cn_middle_school 等数据集都映射到这里
     examples["gaokao"] = [
         (
             "已知 $\\alpha, \\beta, \\gamma$ 是互不相同的锐角, 则在 $\\sin \\alpha \\cos \\beta, \\sin \\beta \\cos \\gamma, \\sin \\gamma \\cos \\alpha$ 三个值中, 大于 $\\frac{1}{2}$ 的个数的最大值是 ( )\n从以下选项中选择:\n(A) 0\n(B) 1\n(C) 2\n(D) 3",
@@ -375,4 +421,5 @@ def get_examples():
         ),
     ]
 
+    # 返回整个示例字典;utils.py 导入本模块时缓存为全局变量 EXAMPLES
     return examples

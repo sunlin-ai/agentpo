@@ -1,3 +1,26 @@
+"""
+math_eval_debug.py —— math_eval.py 的调试/小批量复跑变体:用少量样本快速验证
+"5 个数学基准(aime24/math500/olympiadbench/minerva_math/amc23)评测 + pass@k"的完整流程。
+
+整体骨架与 math_eval.py 逐行相同(数据加载→构造提示词→vLLM 批量生成→必要时多轮执行
+Python 代码→抽取 \\boxed{} 答案→evaluate 判分→保存结果),区别只在以下几处:
+  1. 文件开头硬编码 GPU:available_gpus = "6" 并立即写入环境变量 CUDA_VISIBLE_DEVICES,
+     固定只用一张 6 号卡(math_eval.py 是运行时读环境变量,支持多卡张量并行);
+  2. 命令行默认值全部改为"调试小跑":数据集换成上述 5 个测试基准、split=test、
+     --end 5(每数据集只跑前 5 题)、temperature=0(贪心解码,输出基本可复现)、
+     n_sampling=2(每题采样 2 次)、prompt_type=llama3、默认模型 Llama-3.2-3B-Instruct、
+     use_pass_k 默认 True;
+  3. --use_vllm/--save_outputs/--overwrite 从 action="store_true" 开关改成 default=True 的
+     "带值参数":默认开启,但命令行再传这些旗标时必须跟一个值(argparse 行为变化,见交付报告);
+  4. setup() 的张量并行卡数直接对硬编码字符串求 len("6")=1,即单卡;
+  5. 删掉了每个数据集跑完后 "=====" 分隔的逐数据集明细打印(仍保留最终汇总表);
+  6. main() 中 evaluate() 的返回值只解包 2 个(all_samples, result_json),而当前 evaluate.py
+     返回 3 个值(多一个 score_mat 得分矩阵),运行到此处会抛 "too many values to unpack";
+     相应地也删掉了 score_mat 的 np.save 落盘(math_eval.py 会保存 *_score_mat.npy)。
+
+术语:vLLM 是高吞吐的大模型批量推理引擎;pass@k 指"每题采样 k 次,至少一次答对"的比例;
+temperature=0 即每步都选概率最高的 token(贪心解码)。
+"""
 import random
 import os
 import argparse
@@ -19,9 +42,13 @@ from python_executor import PythonExecutor
 from model_utils import load_hf_lm_and_tokenizer, generate_completions
 
 SYSTEM = 'Please reason step by step, and put your final answer within \\boxed{{}}.'
+# 【与 math_eval.py 差异①】调试用硬编码:只暴露 6 号 GPU(单卡),并在模块导入时就设置好环境变量;
+# math_eval.py 中无此两行,GPU 列表在 setup() 里从环境变量读取
 available_gpus = "6"
 os.environ["CUDA_VISIBLE_DEVICES"] = available_gpus
 
+# 【差异②③】命令行默认值整体改为"小规模调试跑":5 个测试基准、split=test、每题区间 [0,5)、
+# 贪心解码、每题采样 2 次、pass@k 默认开启;且 use_vllm/save_outputs/overwrite 不再是开关旗标
 def parse_args():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data_names", default="aime24,math500,olympiadbench,minerva_math,amc23", type=str)
@@ -33,6 +60,7 @@ def parse_args():
     parser.add_argument("--num_test_sample", default=-1, type=int)  # -1 for full data
     parser.add_argument("--seed", default=0, type=int)
     parser.add_argument("--start", default=0, type=int)
+    # 只评测下标区间 [start, end) 内的题目:默认前 5 题,用于快速验证流程(math_eval.py 默认 -1 即全量)
     parser.add_argument("--end", default=5, type=int)
     parser.add_argument("--temperature", default=0, type=float)
     parser.add_argument("--n_sampling", default=2, type=int)
@@ -67,6 +95,10 @@ def parse_args():
 
 
 def prepare_data(data_name, args):
+    """加载指定数据集,并按 num_test_sample/shuffle/start/end 截取要评测的题目;
+    拼出输出 jsonl 文件名;若非 overwrite 模式,还会读入目录下同前缀的已完成结果,
+    按 idx 去重后跳过(断点续跑)。与 math_eval.py 完全一致。
+    返回:(待跑样本列表, 已完成样本列表, 输出文件路径)。"""
     examples = load_data(data_name, args.split, args.data_dir)
 
     # sample `num_test_sample` from dataset
@@ -113,6 +145,10 @@ def prepare_data(data_name, args):
     return examples, processed_samples, out_file
 
 def setup(args):
+    """初始化本地推理引擎(vLLM 或 HF transformers 二选一),逐个数据集调用 main()
+    完成"推理+判分",最后打印含平均值(avg)与耗时的汇总表。
+    【差异④】与 math_eval.py 不同:这里不读环境变量,张量并行卡数直接用文件开头
+    硬编码字符串 available_gpus="6" 的长度(len=1),即固定单卡。"""
     # load model
     
     if args.use_vllm:
@@ -148,6 +184,7 @@ def setup(args):
         results.append(main(llm, tokenizer, data_name, args))
         cost_times.append(time.time()-start_time)
 
+    # 【差异⑤】math_eval.py 在此处还有一段 "=====" 分隔的逐数据集结果明细打印,调试版省略
     # add "avg" result to data_list and results
     data_list.append("avg")
     results.append(
@@ -165,6 +202,7 @@ def setup(args):
 
 
 def is_multi_choice(answer):
+    """判断答案字符串是否只由选项字母 A-E 组成(用于决定是否按选择题方式清洗预测答案)。"""
     for c in answer:
         if c not in ["A", "B", "C", "D", "E"]:
             return False
@@ -172,6 +210,13 @@ def is_multi_choice(answer):
 
 
 def main(llm, tokenizer, data_name, args):
+    """单个数据集的完整评测流程(与 math_eval.py 基本一致,仅 evaluate 返回值解包处不同):
+    1) prepare_data 取题 → 逐题解析题面/标准答案并用 construct_prompt 拼提示词;
+    2) 每题复制 n_sampling 份,交给 vLLM/HF 批量生成;输出以 ``` 结尾且无 \\boxed 时,
+       抽出其中 Python 代码执行、把结果拼回提示词继续生成(最多 4 轮,cot/pal 模式只 1 轮);
+    3) 从最终解答中抽取预测答案(选择题答案会做字母清洗);
+    4) 调 evaluate() 判分统计(含 pass@k),保存 jsonl 与 metrics.json。
+    返回:该数据集的指标字典 result_json。"""
     examples, processed_samples, out_file = prepare_data(data_name, args)
     print("=" * 50)
     print("data:", data_name, ",remain samples:", len(examples))
@@ -402,6 +447,9 @@ def main(llm, tokenizer, data_name, args):
         print('✨pass_k will be used!')
 
     all_samples.extend(processed_samples)
+    # 【差异⑥】这里只解包 2 个返回值,而当前 evaluate.py 的 evaluate() 返回 3 个
+    # (samples, result_json, score_mat),运行到此行会抛 "too many values to unpack";
+    # 疑似调试版基于旧版 evaluate.py(两返回值)编写后未同步更新——按"只增不改"规则保留原样
     all_samples, result_json = evaluate(
         samples=all_samples,
         data_name=data_name,
@@ -419,6 +467,8 @@ def main(llm, tokenizer, data_name, args):
         f"{int(time_use // 60)}:{int(time_use % 60):02d}"
     )
 
+    # 【差异⑥续】math_eval.py 在此处还会把得分矩阵 score_mat 用 np.save 存成 *_score_mat.npy,
+    # 调试版删掉了该步骤;下面仅把汇总指标 result_json 写成 *_metrics.json
     with open(
             # out_file.replace(".jsonl", f"_{args.prompt_type}_metrics.json"), "w"
             out_file.replace(".jsonl", f"_metrics.json"), "w"

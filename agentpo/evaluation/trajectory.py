@@ -1,3 +1,19 @@
+"""
+trajectory.py —— 处理"工具集成推理"(tool-integrated reasoning)文本与结构化轨迹的互相转换。
+
+背景:让模型边推理边写 Python 代码解题时,模型输出是一段交替出现的纯文本——
+推理文字(rationale)→ ```python 代码块(program)→ ```output 执行结果(output)→ 再推理……
+(文件开头原有的字符串常量就展示了这种格式。)本模块提供:
+  - text_to_trajectory():把这种大文本解析成 [{"role": ..., "content": ...}, ...] 轨迹列表;
+  - trajectory_to_text():反向拼回文本;
+  - extract_program():从轨迹中抽取"可整体重新执行"的 Python 程序;
+  - extract_program_output():用正则抽取 ```output 围栏里的执行结果;
+  - is_execution_success():用错误关键词粗判一次代码执行是否成功。
+
+math_eval.py 主流程会用到 extract_program():当模型输出以 ``` 结尾(说明它写完一段代码、
+在等执行结果)时,把代码抽出来交给 python_executor 真正运行,再把运行结果拼回提示词,
+让模型继续下一轮推理(最多 4 轮)。
+"""
 import re
 """
 trajcectory:
@@ -10,9 +26,15 @@ trajcectory:
 ]
 """
 
+# 把模型输出的交错文本(推理/代码/执行结果)解析为轨迹列表。
+# 输入 traj_str:完整文本;返回 [{"role": "rationale"|"program"|"output", "content": str}, ...]。
+# (原函数带一个空 docstring,按"不改已有行"的规则保留,说明写在这里)
 def text_to_trajectory(traj_str: str) -> None:
     """
     """
+    # 状态机逐行扫描:遇到 ```python 进入 program(代码)状态;program 状态下遇到单独一行 ```
+    # 表示代码结束、切换到 output(等待执行结果)状态;```output 行开启结果块、其后的 ``` 结束
+    # 结果块并回到 rationale(推理文字)状态;其余行都追加为当前角色的正文内容
     # parse the above interleaved string of raionale, program, output, raionale, program, output, ...
     # output a list of dict
     trajectory = []
@@ -49,6 +71,9 @@ def text_to_trajectory(traj_str: str) -> None:
 
 
 def trajectory_to_text(trajectory: list) -> str:
+    """把轨迹列表拼回交错文本(text_to_trajectory 的逆变换)。
+    program 内容包上 ```python 围栏,output 内容包上 ```output 围栏,rationale 原样拼接。
+    输入:轨迹列表;输出:单个字符串。"""
     text = ""
     for item in trajectory:
         content = item["content"]
@@ -61,12 +86,23 @@ def trajectory_to_text(trajectory: list) -> str:
 
 
 def is_execution_success(output):
+    """粗判一段代码执行输出是否"成功":输出文本(转小写)中不含 error/exception/cannot/nan
+    等错误关键词即视为成功。输入:执行输出字符串;输出:True/False。
+    注意这是关键词启发式判断,正常输出里恰好含这些词(如打印省略号"...")会被误判。"""
     error_key_words = ["error", "exception", "no algorithms", "no algorithms", "cannot", "nan", "..."]
     success = all([k not in output.lower() for k in error_key_words])
     return success
 
 
 def extract_program(text:str=None, trajectory:list=None, last_only=False) -> str:
+    """从轨迹(或原始文本)中抽取"可整体重新执行"的 Python 程序。
+
+    规则:执行成功的代码块保留;执行失败的代码块丢弃,只抢救其中的 import/from 行并
+    插到第一段程序开头(保证依赖不丢);最后一段代码(还不知道执行结果)总是保留;
+    除最后一段外,删掉各段里以 print( 开头的行(重跑时由执行器统一收集标准输出)。
+    参数:text 与 trajectory 至少提供一个;last_only=True 时只返回最后一段代码。
+    输出:拼接好的程序文本;文本解析失败时返回一段必然抛异常的占位代码。
+    """
     assert text is not None or trajectory is not None, "Either text or trajectory should be provided."
     if trajectory is None:
         try:
@@ -106,6 +142,7 @@ def extract_program(text:str=None, trajectory:list=None, last_only=False) -> str
     return program
 
 
+# 用正则抽出所有 ```output ...``` 围栏里的执行结果;last_only=True 只返回最后一段(没有则返回空串)
 def extract_program_output(pred_str, last_only=True):
     """
     extract output between ```output\n...\n```, use regex, there might be multiple outputs, each output may have multiple lines
@@ -117,6 +154,8 @@ def extract_program_output(pred_str, last_only=True):
         return outputs
 
 
+# 自测用例:用一段"中国剩余定理"示例轨迹验证 文本→轨迹→文本 能无损往返(断言相等);
+# 直接运行本文件(python trajectory.py)即执行该测试
 def _test_str_to_trajectory():
     traj_text = """We can use the Chinese Remainder Theorem to solve this system of congruences. The Chinese Remainder Theorem states that if $n_1, n_2, \ldots, n_k$ are pairwise coprime (i.e., the greatest common divisor of any two of them is 1), and if $a_1, a_2, \ldots, a_k$ are any integers, then there is a number $x$ that satisfies the system of congruences:
 
